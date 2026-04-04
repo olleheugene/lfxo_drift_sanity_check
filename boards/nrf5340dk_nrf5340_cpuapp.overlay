@@ -1,0 +1,13 @@
+// Optional internal capacitors of 6 pF, 7 pF, and 9 pF are provided between pins XL1 and XL2.
+&lfxo {
+    load-capacitors = "external";
+	// load-capacitors = "internal";
+    load-capacitance-picofarad = <6>;
+};
+
+// Optional internal capacitors ranging from 7.0 pF to 20.0 pF in 0.5 pF steps, are provided on pins XC1 and XC2.
+&hfxo {
+    load-capacitors = "external";
+	// load-capacitors = "internal";
+    // load-capacitance-picofarad = <9>;
+};
