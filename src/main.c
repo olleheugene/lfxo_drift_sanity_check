@@ -62,18 +62,18 @@ static int enable_lfxo(void)
 {
     lfxo_mgr = z_nrf_clock_control_get_onoff(CLOCK_CONTROL_NRF_SUBSYS_LF);
     if (!lfxo_mgr) {
-        LOG_ERR("LFXO manager not found");
+        printk("LFXO manager not found\n");
         return -ENODEV;
     }
 
     sys_notify_init_spinwait(&lfxo_cli.notify);
     int err = onoff_request(lfxo_mgr, &lfxo_cli);
     if (err < 0) {
-        LOG_ERR("LFXO request failed: %d", err);
+        printk("LFXO request failed: %d\n", err);
         return err;
     }
 
-    LOG_INF("LFCLK (LFXO) explicitly requested.");
+    printk("LFCLK (LFXO) explicitly requested.\n");
     return 0;
 }
 
@@ -81,7 +81,7 @@ static int enable_hfxo(void)
 {
     hfxo_mgr = z_nrf_clock_control_get_onoff(CLOCK_CONTROL_NRF_SUBSYS_HF);
     if (!hfxo_mgr) {
-        LOG_ERR("HFXO manager not found");
+        printk("HFXO manager not found\n");
         return -ENODEV;
     }
 
@@ -89,16 +89,16 @@ static int enable_hfxo(void)
 
     int err = onoff_request(hfxo_mgr, &hfxo_cli);
     if (err < 0) {
-        LOG_ERR("HFXO request failed: %d", err);
+        printk("HFXO request failed: %d\n", err);
         return err;
     }
 
     if (k_sem_take(&hfxo_sem, K_MSEC(2000)) != 0) {
-        LOG_ERR("HFXO timeout");
+        printk("HFXO timeout\n");
         return -ETIMEDOUT;
     }
 
-    LOG_INF("HFXO enabled (32 MHz crystal)");
+    printk("HFXO enabled (32 MHz crystal)\n");
     return 0;
 }
 
@@ -113,7 +113,7 @@ static void hf_timer_init(void)
     nrf_timer_prescaler_set(HF_TIMER, NRF_TIMER_FREQ_16MHz);
     nrf_timer_task_trigger(HF_TIMER, NRF_TIMER_TASK_START);
 
-    LOG_INF("TIMER started @ %lu Hz (HFXO 16MHz domain)", HF_TIMER_FREQ);
+    printk("TIMER started @ %lu Hz (HFXO 16MHz domain)\n", HF_TIMER_FREQ);
 }
 
 static uint32_t hf_timer_capture(void)
@@ -136,20 +136,24 @@ static void take_base(void)
     total_lf_cycles = 0;
 
     printk("\n========================================================\n");
-    printk(" Precision Clock Drift Measurement Configuration\n");
+    printk(" Clock Drift Measurement Configuration\n");
     printk("========================================================\n");
     printk(" Board  : %s\n", CONFIG_BOARD_TARGET);
 #if defined(NRF54L_SERIES)
     printk(" HFCLK  : TIMER20 @ 16 MHz (HFXO 32 MHz)\n");
-#else
+#elif defined(NRF53_SERIES)
     printk(" HFCLK  : TIMER2 @ 16 MHz (HFXO 32 MHz)\n");
 #endif
-    printk(" LFCLK  : k_cycle_get_32() @ %u Hz (Hardware LFXO)\n", sys_lf_freq);
+    printk(" LFCLK  : k_cycle_get_32() @ %u Hz (LFXO)\n", sys_lf_freq);
     printk(" Period : %d seconds\n", MEASURE_INTERVAL_SEC);
     if(memcmp(cap_str, "external", sizeof("external")) == 0) {
         printk(" Load Cap mode : external\n");
     } else {
-        printk(" Load Cap mode : internal (%d pF/fF)\n", lfxo_intcap_f);
+#if defined(NRF54L_SERIES)
+        printk(" Load Cap mode : internal (%d fF)\n", lfxo_intcap_f);
+#elif defined(NRF53_SERIES)
+        printk(" Load Cap mode : internal (%d pF)\n", lfxo_intcap_f);
+#endif
     }
     printk("========================================================\n");
 }
@@ -179,16 +183,27 @@ static void measure(int iter)
     /* Total Time */
     total_hf_cycles += hf_delta;
     total_lf_cycles += lf_delta;
-    hf_ns = (int64_t)total_hf_cycles * 1000000000LL / HF_TIMER_FREQ;
-    lf_ns = (int64_t)total_lf_cycles * 1000000000LL / sys_lf_freq;
+    
+    int64_t hf_sec = total_hf_cycles / HF_TIMER_FREQ;
+    int64_t hf_rem = total_hf_cycles % HF_TIMER_FREQ;
+    hf_ns = (hf_sec * 1000000000LL) + (hf_rem * 1000000000LL / HF_TIMER_FREQ);
+
+    int64_t lf_sec = total_lf_cycles / sys_lf_freq;
+    int64_t lf_rem = total_lf_cycles % sys_lf_freq;
+    lf_ns = (lf_sec * 1000000000LL) + (lf_rem * 1000000000LL / sys_lf_freq);
 
     skew_ns  = lf_ns - hf_ns;
     skew_ppm = (hf_ns > 0) ? (skew_ns * 1000000LL / hf_ns) : 0;
     skew_ppb = (hf_ns > 0) ? (skew_ns * 1000000000LL / hf_ns) : 0;
 
     /* Time in meaurement period(Interval) */
-    int_hf_ns = (int64_t)hf_delta * 1000000000LL / HF_TIMER_FREQ;
-    int_lf_ns = (int64_t)lf_delta * 1000000000LL / sys_lf_freq;
+    int64_t int_hf_sec = hf_delta / HF_TIMER_FREQ;
+    int64_t int_hf_rem = hf_delta % HF_TIMER_FREQ;
+    int_hf_ns = (int_hf_sec * 1000000000LL) + (int_hf_rem * 1000000000LL / HF_TIMER_FREQ);
+    
+    int64_t int_lf_sec = lf_delta / sys_lf_freq;
+    int64_t int_lf_rem = lf_delta % sys_lf_freq;
+    int_lf_ns = (int_lf_sec * 1000000000LL) + (int_lf_rem * 1000000000LL / sys_lf_freq);
     delta_ns = int_lf_ns - int_hf_ns;
 
     time_sec = iter * MEASURE_INTERVAL_SEC;
@@ -231,7 +246,7 @@ int main(void)
 {
     int err = enable_hfxo();
     if (err) {
-        LOG_WRN("HFXO failed (%d) - TIMER will run on HFINT (less accurate)", err);
+        printk("HFXO failed (%d) - TIMER will run on HFINT (less accurate)\n", err);
     }
 
     hf_timer_init();
@@ -252,11 +267,14 @@ int main(void)
 static int apply_lfxo_fix_early(void)
 {
 #if defined(NRF54L_SERIES)
+    uint32_t current_intcap = NRF_OSCILLATORS->XOSC32KI.INTCAP;
     uint32_t correct_intcap = NRF54L_LFXO_INTCAP_CALCULATE_FIXED(
                                     lfxo_intcap_f,
                                     NRF54L_GET_FICR_SLOPE(),
                                     NRF54L_GET_FICR_OFFSET());
     NRF_OSCILLATORS->XOSC32KI.INTCAP = correct_intcap;
+
+    printk("LFXO internal capacitance check: %d fF -> Previous INTCAP: %u, Calculated: %u\n", lfxo_intcap_f, current_intcap, correct_intcap);
 #endif
     return 0;
 }
